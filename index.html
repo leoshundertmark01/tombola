@@ -1,0 +1,492 @@
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tombola – Glücksrad</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #091528;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+h1 {
+  font-size: 36px;
+  letter-spacing: 8px;
+  margin: 15px 0 8px;
+}
+#status {
+  color: #dce6f4;
+  font-size: 16px;
+}
+#stage {
+  position: relative;
+  width: min(94vw, 75vh, 1100px);
+  aspect-ratio: 1;
+  margin: 12px auto;
+  overflow: hidden;
+}
+canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#pointer {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 13px solid transparent;
+  border-right: 13px solid transparent;
+  border-top: 28px solid white;
+  filter: drop-shadow(0 2px 4px #000);
+  z-index: 2;
+}
+button {
+  background: white;
+  color: #091528;
+  border: none;
+  border-radius: 10px;
+  padding: 14px 25px;
+  font-size: 18px;
+  font-weight: bold;
+  cursor: pointer;
+  margin: 4px;
+}
+button:disabled {
+  opacity: .4;
+  cursor: default;
+}
+.secondary {
+  background: #253c60;
+  color: white;
+  font-size: 14px;
+}
+#winner {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: 58%;
+  transform: translate(-50%, -50%);
+  background: #091528f5;
+  border: 3px solid white;
+  border-radius: 20px;
+  padding: 20px 40px;
+  box-shadow: 0 0 50px #000a;
+  white-space: nowrap;
+}
+#winner strong {
+  display: block;
+  color: #eac65c;
+  font-size: clamp(80px, 15vw, 160px);
+}
+#history {
+  max-width: 1000px;
+  margin: 15px auto;
+  padding: 0 15px;
+  color: #b8c8de;
+  overflow-wrap: anywhere;
+}
+[hidden] {
+  display: none !important;
+}
+</style>
+</head>
+<body>
+
+<h1>TOMBOLA</h1>
+<div id="status"></div>
+
+<div id="stage">
+  <canvas id="wheel"></canvas>
+  <div id="pointer"></div>
+  <div id="winner" hidden>
+    GEZOGENE ZAHL
+    <strong id="number"></strong>
+  </div>
+</div>
+
+<button id="spin">Rad drehen</button>
+<button id="next" hidden>Weiter</button>
+<button class="secondary" id="sound">Ton an</button>
+<button class="secondary" id="full">Vollbild</button>
+<button class="secondary" id="reset">Neu starten</button>
+
+<div id="history"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('wheel');
+const ctx = canvas.getContext('2d');
+const TAU = Math.PI * 2;
+const KEY = 'tombola-blau-weiss-v2';
+
+let remaining = Array.from({length:300}, (_,i) => i+1);
+let history = [];
+let pending = null;
+let rotation = 0;
+let zoom = 1;
+let spinning = false;
+let muted = false;
+let audio = null;
+let noise = null;
+
+try {
+  const saved = JSON.parse(localStorage.getItem(KEY));
+  if (saved && Array.isArray(saved.history)) {
+    history = [...new Set(saved.history.filter(
+      n => Number.isInteger(n) && n >= 1 && n <= 300
+    ))];
+    remaining = remaining.filter(n => !history.includes(n));
+    pending = remaining.includes(saved.pending)
+      ? saved.pending : null;
+  }
+} catch {}
+
+function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({
+      history, pending
+    }));
+  } catch {}
+}
+
+function update() {
+  $('status').textContent =
+    remaining.length + ' Zahlen auf dem Rad | ' +
+    (history.length + (pending !== null ? 1 : 0)) +
+    ' gezogen';
+
+  $('history').textContent =
+    'Gezogene Zahlen: ' +
+    [...history, ...(pending === null ? [] : [pending])]
+    .join(' · ');
+
+  $('spin').disabled =
+    spinning || pending !== null || !remaining.length;
+
+  $('next').hidden = pending === null || spinning;
+  $('reset').disabled = spinning;
+}
+
+function draw() {
+  const w = canvas.width;
+  const h = canvas.height;
+  const r = w * .46;
+  const n = remaining.length;
+
+  ctx.clearRect(0, 0, w, h);
+
+  if (!n) return;
+
+  ctx.save();
+  ctx.translate(w/2, h*.04);
+  ctx.scale(zoom, zoom);
+  ctx.translate(0, r);
+
+  const a = TAU/n;
+
+  for (let i=0; i<n; i++) {
+    const start =
+      rotation + i*a - Math.PI/2 - a/2;
+
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.arc(0,0,r,start,start+a);
+    ctx.closePath();
+
+    ctx.fillStyle = i%2 === 0
+      ? '#17365d'
+      : '#ffffff';
+
+    ctx.fill();
+    ctx.strokeStyle = '#091528';
+    ctx.lineWidth = Math.max(.15,w*.0004);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(start+a/2);
+    ctx.translate(r*.92,0);
+    ctx.rotate(Math.PI/2);
+
+    const size = Math.min(
+      r*.12,
+      r*a*.45
+    );
+
+    ctx.font = 'bold '+size+'px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = '#59400b';
+    ctx.lineWidth = size*.08;
+    ctx.fillStyle = '#eac65c';
+
+    ctx.strokeText(remaining[i],0,0);
+    ctx.fillText(remaining[i],0,0);
+
+    ctx.restore();
+  }
+
+  ctx.beginPath();
+  ctx.arc(0,0,r,0,TAU);
+  ctx.strokeStyle = 'white';
+  ctx.lineWidth = w*.005;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0,0,r*.08,0,TAU);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function resize() {
+  const d = Math.min(window.devicePixelRatio || 1,2);
+  canvas.width = canvas.clientWidth*d;
+  canvas.height = canvas.clientHeight*d;
+  draw();
+}
+
+window.addEventListener('resize',resize);
+
+function initAudio() {
+  if (!audio) {
+    audio = new (
+      window.AudioContext || window.webkitAudioContext
+    )();
+
+    noise = audio.createBuffer(
+      1,
+      Math.floor(audio.sampleRate*.035),
+      audio.sampleRate
+    );
+
+    const data = noise.getChannelData(0);
+
+    for (let i=0; i<data.length; i++) {
+      data[i] = (Math.random()*2-1) *
+        Math.exp(-i/(data.length*.15));
+    }
+  }
+
+  if (audio.state === 'suspended') {
+    audio.resume().catch(()=>{});
+  }
+}
+
+function tick(time) {
+  if (muted || !audio || !noise) return;
+
+  const t = Math.max(audio.currentTime,time);
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  const gain = audio.createGain();
+
+  source.buffer = noise;
+  filter.type = 'bandpass';
+  filter.frequency.value = 1100 + Math.random()*600;
+  filter.Q.value = .8;
+
+  gain.gain.value = .65;
+
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(audio.destination);
+
+  source.start(t);
+}
+
+function fanfare() {
+  if (muted || !audio) return;
+
+  const notes = [523.25,659.25,783.99,1046.5];
+
+  notes.forEach((frequency,i)=>{
+    const t = audio.currentTime+i*.14;
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+
+    oscillator.type = 'triangle';
+    oscillator.frequency.value = frequency;
+
+    gain.gain.setValueAtTime(.001,t);
+    gain.gain.exponentialRampToValueAtTime(.25,t+.02);
+    gain.gain.exponentialRampToValueAtTime(
+      .001,t+(i===3?.8:.2)
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+
+    oscillator.start(t);
+    oscillator.stop(t+(i===3?.85:.25));
+  });
+}
+
+function randomIndex(n) {
+  const data = new Uint32Array(1);
+  const limit = Math.floor(4294967296/n)*n;
+
+  do {
+    crypto.getRandomValues(data);
+  } while (data[0]>=limit);
+
+  return data[0]%n;
+}
+
+function showWinner() {
+  $('number').textContent = pending;
+  $('winner').hidden = false;
+  update();
+}
+
+$('spin').onclick = () => {
+  if (spinning || pending !== null || !remaining.length) {
+    return;
+  }
+
+  try { initAudio(); } catch {}
+
+  const n = remaining.length;
+  const index = randomIndex(n);
+  const target = -index*TAU/n;
+  const start = rotation;
+
+  const delta =
+    ((target-start)%TAU+TAU)%TAU + TAU*6;
+
+  spinning = true;
+  update();
+
+  const duration = 11000;
+  const begin = performance.now();
+  let previous = 0;
+  let phase = 0;
+
+  function frame(now) {
+    const p = Math.min(1,(now-begin)/duration);
+    const ease = 1-Math.pow(1-p,3.2);
+
+    rotation = start+delta*ease;
+
+    const z = Math.max(0,(p-.45)/.55);
+    const maxZoom = Math.min(26,Math.max(1.5,n/10));
+
+    zoom = 1+(maxZoom-1)*z*z*(3-2*z);
+
+    const travel = delta*(ease-previous);
+    const spacing = Math.max(TAU/n,TAU/40);
+    const oldPhase = phase;
+
+    phase += travel/spacing;
+
+    const count =
+      Math.floor(phase)-Math.floor(oldPhase);
+
+    if (audio && count>0) {
+      const audibleCount = Math.min(count,8);
+
+      for (let j=0;j<audibleCount;j++) {
+        tick(audio.currentTime+j*.006);
+      }
+    }
+
+    previous = ease;
+    draw();
+
+    if (p<1) {
+      requestAnimationFrame(frame);
+    } else {
+      rotation = target;
+      pending = remaining[index];
+      spinning = false;
+
+      draw();
+      save();
+      showWinner();
+
+      if (audio) {
+        tick(audio.currentTime);
+        setTimeout(fanfare,120);
+      }
+    }
+  }
+
+  requestAnimationFrame(frame);
+};
+
+$('next').onclick = () => {
+  if (pending === null) return;
+
+  history.push(pending);
+  remaining = remaining.filter(n=>n!==pending);
+
+  pending = null;
+  rotation = 0;
+  zoom = 1;
+
+  $('winner').hidden = true;
+
+  save();
+  draw();
+  update();
+};
+
+$('sound').onclick = () => {
+  muted = !muted;
+  $('sound').textContent = muted
+    ? 'Ton aus'
+    : 'Ton an';
+
+  if (!muted) {
+    try { initAudio(); } catch {}
+  }
+};
+
+$('full').onclick = () => {
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else if (document.documentElement.requestFullscreen) {
+    document.documentElement.requestFullscreen()
+      .catch(()=>{});
+  }
+};
+
+$('reset').onclick = () => {
+  if (spinning) return;
+
+  if (!confirm('Alle Ziehungen wirklich zurücksetzen?')) {
+    return;
+  }
+
+  remaining = Array.from({length:300},(_,i)=>i+1);
+  history = [];
+  pending = null;
+  rotation = 0;
+  zoom = 1;
+
+  $('winner').hidden = true;
+
+  save();
+  draw();
+  update();
+};
+
+resize();
+update();
+
+if (pending !== null) {
+  rotation = -remaining.indexOf(pending)*TAU/remaining.length;
+  draw();
+  showWinner();
+}
+</script>
+</body>
+</html>
