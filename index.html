@@ -487,6 +487,96 @@ if (pending !== null) {
   draw();
   showWinner();
 }
+
+let soundMaster;
+
+initAudio = async function() {
+  if (!audio) {
+    audio = new (window.AudioContext ||
+      window.webkitAudioContext)();
+  }
+
+  if (!soundMaster) {
+    soundMaster = audio.createGain();
+    soundMaster.gain.value = 0.8;
+    soundMaster.connect(audio.destination);
+  }
+
+  await audio.resume();
+};
+
+tick = function(time) {
+  if (muted || !audio || !soundMaster) return;
+
+  const t = Math.max(audio.currentTime, time);
+  const length = Math.floor(audio.sampleRate * 0.045);
+  const buffer = audio.createBuffer(
+    1, length, audio.sampleRate
+  );
+
+  const data = buffer.getChannelData(0);
+
+  for (let i = 0; i < length; i++) {
+    data[i] = (Math.random() * 2 - 1) *
+      Math.exp(-i / (length * 0.16));
+  }
+
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  const gain = audio.createGain();
+
+  source.buffer = buffer;
+  filter.type = 'lowpass';
+  filter.frequency.value = 4500;
+  gain.gain.value = 0.9;
+
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(soundMaster);
+  source.start(t);
+};
+
+const originalSpin = $('spin').onclick;
+
+$('spin').onclick = async function() {
+  if (spinning || pending !== null) return;
+
+  try {
+    await initAudio();
+  } catch (error) {
+    console.error(error);
+  }
+
+  originalSpin();
+};
+
+const testButton = document.createElement('button');
+testButton.textContent = 'Sound testen';
+testButton.className = 'secondary';
+
+$('sound').after(testButton);
+
+testButton.onclick = async function() {
+  try {
+    muted = false;
+    $('sound').textContent = 'Ton an';
+
+    await initAudio();
+
+    let t = audio.currentTime + 0.05;
+
+    for (let i = 0; i < 35; i++) {
+      tick(t);
+      t += 0.025 + i * 0.004;
+    }
+
+    setTimeout(fanfare,
+      (t - audio.currentTime) * 1000
+    );
+  } catch (error) {
+    alert('Audiofehler: ' + error.message);
+  }
+};
 </script>
 </body>
 </html>
